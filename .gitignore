@@ -1,0 +1,25 @@
+# Runtime and local configuration
+*.xml
+**/data/
+**/settings/
+**/runtime/
+**/certs/
+**/logs/
+*.log
+*.tmp
+*.bak
+*.bak_*
+*.secret
+
+# Certificates and private keys
+*.pfx
+*.p12
+*.pem
+*.key
+*.crt
+
+# Generated reports and exports
+**/druk/
+**/reports/
+**/*-RAW.json
+**/*_RAW.json
