@@ -1,0 +1,10 @@
+{
+  "manifest_version": 2,
+  "id": "hosts_in_maintenance",
+  "type": "widget",
+  "name": "Hosts in Maintenance",
+  "namespace": "HostsInMaintenance",
+  "version": "1.1.0",
+  "author": "krzysztof@sir-k.pl",
+  "description": "Shows only currently effective host maintenances on the dashboard"
+}
