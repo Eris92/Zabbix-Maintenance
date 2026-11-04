@@ -23,3 +23,6 @@
 **/reports/
 **/*-RAW.json
 **/*_RAW.json
+
+# Per-installation Zabbix timezone config (not committed)
+HostsInMaintenance/config.php

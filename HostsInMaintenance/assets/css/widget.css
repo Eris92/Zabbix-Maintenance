@@ -1,0 +1,39 @@
+.him-dashboard .him-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 5px 4px 12px;
+}
+.him-dashboard .him-filter {
+    width: min(100%, 340px);
+    max-width: 100%;
+    min-height: 28px;
+    padding: 4px 8px;
+    background: var(--input-bg-color, transparent);
+    color: inherit;
+    border: 1px solid var(--input-border-color, #777);
+    border-radius: 3px;
+}
+.him-dashboard .him-counters {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+.him-dashboard .him-count { white-space: nowrap; }
+.him-dashboard .him-count strong { font-size: 1.1em; }
+.him-dashboard .him-remaining { font-weight: 700; white-space: nowrap; }
+.him-dashboard .him-ok { color: #48b96b; }
+.him-dashboard .him-warning { color: #e44949; }
+.him-dashboard .him-links { white-space: nowrap; }
+.him-dashboard .him-entry td:nth-child(5),
+.him-dashboard .him-entry td:nth-child(6),
+.him-dashboard .him-entry td:nth-child(7) { white-space: nowrap; }
+.him-dashboard .him-entry[hidden],
+.him-dashboard .him-empty[hidden] { display: none !important; }
+.him-dashboard .him-empty {
+    text-align: center;
+    font-style: italic;
+    padding: 16px;
+}

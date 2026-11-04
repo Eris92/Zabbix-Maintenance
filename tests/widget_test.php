@@ -1,167 +1,194 @@
 <?php
 /**
- * Lightweight CLI regression test; no running Zabbix instance required.
+ * CLI regression tests for current schedules and rendered Zabbix widget.
  * Run: php tests/widget_test.php
  */
-
 declare(strict_types=1);
+date_default_timezone_set('Europe/Warsaw');
+require_once __DIR__.'/../HostsInMaintenance/MaintenanceSchedule.php';
+
+function check(bool $condition, string $message): void {
+    if (!$condition) {
+        throw new RuntimeException('FAIL: '.$message);
+    }
+    echo 'OK: '.$message."\n";
+}
+function ts(string $when): int {
+    return (new DateTimeImmutable($when, new DateTimeZone('Europe/Warsaw')))->getTimestamp();
+}
+function windowAt(array $maintenance, string $when): ?array {
+    return HostsInMaintenanceSchedule::currentWindow($maintenance, ts($when), new DateTimeZone('Europe/Warsaw'));
+}
+function checkWindow(array $maintenance, string $when, ?string $start, ?string $stop = null): void {
+    $window = windowAt($maintenance, $when);
+    $expected = $start === null ? null : ['start'=>ts($start),'stop'=>ts($stop)];
+    check($window === $expected, 'Period at '.$when);
+}
+$system = [
+    'active_since'=>ts('2023-01-02 00:00'),
+    'active_till'=>ts('2030-01-31 00:00'),
+    'timeperiods'=>[[
+        'timeperiod_type'=>4,'month'=>4095,'dayofweek'=>16|64,'every'=>3,
+        'day'=>0,'start_time'=>3600,'period'=>4*3600+45*60
+    ]]
+];
+checkWindow($system, '2026-11-04 13:00', null);
+checkWindow($system, '2026-11-15 02:00', '2026-11-15 01:00', '2026-11-15 05:45');
+checkWindow($system, '2026-11-20 02:00', '2026-11-20 01:00', '2026-11-20 05:45');
+checkWindow($system, '2026-11-20 05:45', null);
+$once = ['active_since'=>ts('2026-11-04 00:00'), 'active_till'=>ts('2026-11-05 00:00'),
+    'timeperiods'=>[['timeperiod_type'=>0,'start_date'=>ts('2026-11-04 12:00'),'period'=>5400]]];
+checkWindow($once, '2026-11-04 12:30','2026-11-04 12:00','2026-11-04 13:30');
+checkWindow($once, '2026-11-04 13:30',null);
+$weekly = ['active_since'=>ts('2026-11-02 00:00'), 'active_till'=>ts('2030-01-01 00:00'),
+    'timeperiods'=>[['timeperiod_type'=>3,'dayofweek'=>1,'start_time'=>36000,'period'=>3600,'every'=>2]]];
+checkWindow($weekly, '2026-11-02 10:30','2026-11-02 10:00','2026-11-02 11:00');
+checkWindow($weekly, '2026-11-09 10:30',null);
+checkWindow($weekly, '2026-11-16 10:30','2026-11-16 10:00','2026-11-16 11:00');
 
 if (!function_exists('_')) {
     function _(string $text): string { return $text; }
 }
+if (!defined('DATE_TIME_FORMAT')) {
+    define('DATE_TIME_FORMAT', 'Y-m-d H:i');
+}
+function zbx_date2str(string $format, int $stamp): string { return date($format, $stamp); }
 
 class CTag {
-    public array $items = [];
-    public array $attributes = [];
-
-    public function __construct(public string $tag, bool $pair = false, $value = null) {
-        if ($value !== null) {
-            $this->items[] = $value;
-        }
+    public array $items=[];
+    public array $attrs=[];
+    public array $classes=[];
+    public function __construct(public string $tag, bool $pair=false, $value=null) {
+        if ($value !== null) { $this->items[]=$value; }
     }
-
-    public function addItem($item): self { $this->items[] = $item; return $this; }
-    public function setAttribute(string $key, string $value): self { $this->attributes[$key] = $value; return $this; }
-    public function addClass(string $class): self { return $this; }
+    public function addItem($value): self {
+        foreach (is_array($value)?$value:[$value] as $item) { $this->items[]=$item; }
+        return $this;
+    }
+    public function setAttribute(string $key,string $value): self {
+        $this->attrs[$key]=$value; return $this;
+    }
+    public function addClass(string $name): self { $this->classes[]=$name; return $this; }
 }
-
+class CRow extends CTag {
+    public function __construct(array $items) { parent::__construct('tr',true); $this->items=$items; }
+}
 class CCol extends CTag {
-    public function __construct($value) { parent::__construct('td', true, $value); }
+    public function __construct($value) { parent::__construct('td',true,$value); }
 }
-
 class CColHeader extends CTag {
-    public function __construct($value) { parent::__construct('th', true, $value); }
+    public function __construct($value) { parent::__construct('th',true,$value); }
 }
-
 class CLink extends CTag {
-    public function __construct($label, $url) { parent::__construct('a', true, $label); }
+    public function __construct($label,$href) { parent::__construct('a',true,$label); }
 }
-
 class CTableInfo {
-    public array $rows = [];
-    public function setHeader(array $headers): void {}
-    public function addRow(array $row): void { $this->rows[] = $row; }
+    public array $rows=[];
+    public array $headers=[];
+    public function setHeader(array $headers): void { $this->headers=$headers; }
+    public function addRow(CRow $row): void { $this->rows[]=$row; }
 }
-
 class CWidgetView {
-    public static ?self $last = null;
-    public array $items = [];
-    public function __construct(array $data) { self::$last = $this; }
-    public function addItem($item): void { $this->items[] = $item; }
+    public static ?self $last=null;
+    public array $items=[];
+    public function __construct(array $data) { self::$last=$this; }
+    public function addItem($item): void { $this->items[]=$item; }
     public function show(): void {}
 }
-
 class API {
-    public static array $hosts = [];
-    public static array $maintenances = [];
-    public static array $maintenanceCalls = [];
-    public static array $hostCalls = [];
-
-    public static function Host(): object {
-        return new class {
-            public function get(array $options): array {
-                API::$hostCalls[] = $options;
-                return array_values(array_filter(API::$hosts,
-                    static fn(array $host): bool => $host['maintenance_status'] == $options['filter']['maintenance_status']
-                ));
-            }
-        };
-    }
-
+    public static array $maintenances=[];
+    public static array $hosts=[];
+    public static array $maintenanceOptions=[];
+    public static array $hostOptions=[];
     public static function Maintenance(): object {
         return new class {
             public function get(array $options): array {
-                API::$maintenanceCalls[] = $options;
-                if (!isset($options['maintenanceids'])) {
-                    throw new RuntimeException('Unfiltered maintenance.get is forbidden');
-                }
-                return array_values(array_filter(API::$maintenances,
-                    static fn(array $maintenance): bool => in_array(
-                        (string) $maintenance['maintenanceid'], $options['maintenanceids'], true
-                    )
-                ));
+                API::$maintenanceOptions=$options;
+                return API::$maintenances;
+            }
+        };
+    }
+    public static function Host(): object {
+        return new class {
+            public function get(array $options): array {
+                API::$hostOptions=$options;
+                return API::$hosts;
             }
         };
     }
 }
-
-function runWidget(array $hosts, array $maintenances): CWidgetView {
-    API::$hosts = $hosts;
-    API::$maintenances = $maintenances;
-    API::$hostCalls = [];
-    API::$maintenanceCalls = [];
-    CWidgetView::$last = null;
-    $data = [];
+function renderWidget(array $maintenances,array $hosts=[]): CTag {
+    $data=[];
+    API::$maintenances=$maintenances;
+    API::$hosts=$hosts;
+    API::$hostOptions=[];
     include __DIR__.'/../HostsInMaintenance/views/widget.view.php';
-    return CWidgetView::$last;
+    return CWidgetView::$last->items[0];
 }
-
-function maintenance(int $id, int $start, int $end, string $name = 'Alice - ticket'): array {
-    return [
-        'maintenanceid' => (string) $id,
-        'name' => $name,
-        'description' => 'Upgrade https://example.org/change/1',
-        'active_since' => (string) $start,
-        'active_till' => (string) $end,
-        'hosts' => [['hostid' => '100', 'name' => 'server-01']],
-        'hostgroups' => [['groupid' => '200', 'name' => 'Production']]
-    ];
-}
-
-function activeHost(int $id, int $status = 1): array {
-    return ['hostid' => '100', 'maintenanceid' => (string) $id, 'maintenance_status' => $status];
-}
-
-function rowNames(CWidgetView $view): array {
-    $table = $view->items[0] ?? null;
-    if (!$table instanceof CTableInfo) {
-        return [];
+function childWithClass(CTag $tag,string $class): ?CTag {
+    if (in_array($class,$tag->classes,true)) { return $tag; }
+    foreach ($tag->items as $child) {
+        if ($child instanceof CTag && ($found=childWithClass($child,$class))) {
+            return $found;
+        }
     }
-    return array_map(static fn(array $row): string => $row[0]->items[0], $table->rows);
+    return null;
 }
-
-function check(bool $value, string $label): void {
-    if (!$value) {
-        throw new RuntimeException('FAIL: '.$label);
+function getTable(CTag $root): ?CTableInfo {
+    foreach ($root->items as $item) {
+        if ($item instanceof CTableInfo) { return $item; }
     }
-    echo 'OK: '.$label."\n";
+    return null;
 }
 
-$now = time();
-$valid = maintenance(1, $now - 3600, $now + 3600);
+$now=time();
+$record=[
+    'maintenanceid'=>'15','name'=>'System - Upgrade','description'=>'Upgrade https://example.org/ticket',
+    'active_since'=>$now-7200,'active_till'=>$now+7200,
+    'timeperiods'=>[['timeperiod_type'=>0,'start_date'=>$now-300,'period'=>600]],
+    'hosts'=>[['hostid'=>'1','name'=>'srv01']],
+    'hostgroups'=>[['groupid'=>'2','name'=>'Servers']]
+];
+$hosts=[
+    ['hostid'=>'1','name'=>'srv01','hostgroups'=>[['groupid'=>'2']]],
+    ['hostid'=>'3','name'=>'srv03','hostgroups'=>[['groupid'=>'2']]]
+];
+$root=renderWidget([$record],$hosts);
+$table=getTable($root);
+check($table !== null && count($table->rows)===2,'System maintenance and host/group rows are displayed');
+check(count($table->headers)===7,'Start Stop and remaining columns');
+check(childWithClass($root,'him-maintenance-count')->items[0]==='1','Unique maintenance count');
+check(childWithClass($root,'him-host-count')->items[0]==='2','Unique host count');
+check(API::$maintenanceOptions['selectTimeperiods']==='extend','Actual Periods requested');
+check(API::$hostOptions['groupids']===['2'],'One group membership API query');
+$groupRow=null;
+foreach ($table->rows as $row) {
+    if ($row->items[0]->items[0]==='Servers') { $groupRow=$row; break; }
+}
+check($groupRow!==null && $groupRow->attrs['data-host-ids']==='1,3','Group hosts deduplicated');
+check(str_contains($groupRow->attrs['data-search'],'srv03'),'Search includes hosts in group');
+check(in_array('him-warning',$table->rows[0]->items[6]->items[0]->classes,true),'Under 30 minutes red');
+$second=$record;
+$second['maintenanceid']='16';
+$second['hostgroups']=[];
+$root=renderWidget([$record,$second],$hosts);
+check(childWithClass($root,'him-maintenance-count')->items[0]==='2','Distinct maintenances despite multiple rows');
+check(childWithClass($root,'him-host-count')->items[0]==='2','Overlapping maintenances do not duplicate hosts');
 
-$view = runWidget([activeHost(1)], [$valid]);
-check(rowNames($view) === ['server-01', 'Production'], 'active maintenance displays hosts and groups');
-check(count(API::$maintenanceCalls) === 1, 'maintenance.get called exactly once');
-check(API::$maintenanceCalls[0]['maintenanceids'] === ['1'], 'maintenance.get restricted to active IDs');
-check(isset(API::$maintenanceCalls[0]['selectHostGroups']), 'groups fetched through permission-aware API');
+$record['timeperiods'][0]=['timeperiod_type'=>0,'start_date'=>$now-3600,'period'=>60];
+$root=renderWidget([$record]);
+check(getTable($root)===null,'Expired Period hidden');
+check(childWithClass($root,'him-maintenance-count')->items[0]==='0','Empty maintenance counter');
+check(API::$hostOptions===[],'No group API call for inactive Periods');
 
-$view = runWidget([activeHost(1, 0)], [$valid]);
-check(rowNames($view) === [], 'not effective host maintenance hidden');
-check(count(API::$maintenanceCalls) === 0, 'no unfiltered maintenance query for empty host state');
-check($view->items[0]->items[0] === 'No active maintenances.', 'empty state message');
+$record['timeperiods'][0]=['timeperiod_type'=>0,'start_date'=>$now-60,'period'=>3600];
+$root=renderWidget([$record],$hosts);
+check(in_array('him-ok',getTable($root)->rows[0]->items[6]->items[0]->classes,true),
+    'More than 30 minutes green');
 
-$view = runWidget([activeHost(1)], [maintenance(1, $now - 7200, $now - 60)]);
-check(rowNames($view) === [], 'expired maintenance hidden even if server state is stale');
+$manifest=json_decode(file_get_contents(__DIR__.'/../HostsInMaintenance/manifest.json'),true,512,JSON_THROW_ON_ERROR);
+check($manifest['widget']['js_class']==='WidgetHostsInMaintenance','Widget JS class registered');
+check($manifest['assets']['js']===['class.widget.js'],'JS asset registered');
+check($manifest['assets']['css']===['widget.css'],'CSS asset registered');
 
-$view = runWidget([activeHost(1)], [maintenance(1, $now + 60, $now + 7200)]);
-check(rowNames($view) === [], 'future maintenance hidden even if server state is stale');
-
-$view = runWidget([activeHost(1)], [maintenance(1, $now - 3600, $now + 3600, 'System - automation')]);
-check(rowNames($view) === [], 'System-maintenance exception preserved');
-
-$withoutTargets = $valid;
-$withoutTargets['hosts'] = [];
-$withoutTargets['hostgroups'] = [];
-$view = runWidget([activeHost(1)], [$withoutTargets]);
-check(rowNames($view) === [], 'maintenance without displayable targets hidden');
-
-$duplicated = $valid;
-$duplicated['hostgroups'] = [['groupid' => '200', 'name' => 'server-01']];
-$view = runWidget([activeHost(1)], [$duplicated]);
-check(rowNames($view) === ['server-01'], 'duplicate host and group names deduplicated');
-
-$view = runWidget([activeHost(1), activeHost(1), activeHost(2, 0)], [$valid, maintenance(2, $now - 3600, $now + 3600)]);
-check(rowNames($view) === ['server-01', 'Production'], 'duplicate active IDs and inactive other maintenances excluded');
-
-echo "ALL TESTS PASSED\n";
+echo "ALL PHP TESTS PASSED\n";
